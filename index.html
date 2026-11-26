@@ -87,6 +87,13 @@
   .goal .hd b { font-size: 16px; font-weight: 900; overflow-wrap: anywhere; }
   .goal .hd .tag { font-size: 11px; font-weight: 700; color: var(--muted); white-space: nowrap; }
   .goal .hd .sp { flex: 1; }
+  .chart { width: 100%; height: auto; display: block; margin-top: -4px; }
+  .chart .tgt { stroke: var(--line); stroke-width: 1; }
+  .chart .ideal { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .7; }
+  .chart .ln { fill: none; stroke: var(--gc); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .ar { fill: var(--gc); opacity: .16; }
+  .chart .pt { fill: var(--gc); stroke: var(--card); stroke-width: 2; }
+  .chart .ax { fill: var(--muted); font-size: 10px; font-weight: 700; }
   .goal.flat { background: var(--field); }
   .goal.flat .body { padding-top: 14px; }
   .goal.flat .gbar { background: var(--card); }
@@ -489,9 +496,10 @@ function entrySheet({ id, goalId, date } = {}) {
     <label class="f"><span>金額（円）</span><input class="bigamt" type="number" name="amount" value="${en ? Math.abs(en.amount) : ''}" min="1" step="1" inputmode="numeric" required placeholder="0"></label>
     <div class="two"><label class="f"><span>日付</span><input type="date" name="date" value="${en ? en.date : (date || dayStr())}" required></label>
       <label class="f"><span>メモ（任意）</span><input type="text" name="memo" value="${esc(en ? en.memo : '')}" maxlength="100" placeholder="スーパー など"></label></div>
+    <div id="sugF">${sugHtml(gid, en && en.id)}</div>
     <div class="acts">${en ? `<button type="button" class="danger" data-act="entry-del" data-id="${en.id}">削除</button>` : ''}<button class="primary wide">${en ? '保存' : '記録する'}</button></div>`, {
     change(t) {
-      if (t.name === 'goal') { const dir = (sheetForm.querySelector('input[name=dir]:checked') || {}).value || '+'; $('#dirF').innerHTML = dirF(goalById(t.value), dir); }
+      if (t.name === 'goal') { const dir = (sheetForm.querySelector('input[name=dir]:checked') || {}).value || '+'; $('#dirF').innerHTML = dirF(goalById(t.value), dir); $('#sugF').innerHTML = sugHtml(t.value, en && en.id); }
     },
     submit(fd) {
       const g = goalById(fd.get('goal')), amt = Math.round(+fd.get('amount')), date = String(fd.get('date'));
@@ -513,9 +521,43 @@ function deleteEntry(id) {
 // byDate: 目標の詳細のように同じ目標の記録を並べるときは、名前のかわりに日付を見出しにする
 const entryRow = (en, byDate) => { const g = goalById(en.goalId), sign = en.amount < 0 ? `<small>${DIR[g.type][1][1]}</small>` : '';
   return `<button class="row" data-act="entry-edit" data-id="${en.id}" style="--gc:${g.color}"><span class="dot"></span><span class="tx"><b>${byDate ? fmtDay(en.date) : esc(g.name)}</b>${en.memo ? `<small>${esc(en.memo)}</small>` : ''}</span><span class="amt">${yen(en.amount)}${sign}</span></button>`; };
+// 同じ目標で最近よく入れた金額・メモ（ワンタップ入力用）
+function suggestFor(goalId, excludeId) {
+  const ens = state.entries.filter(e => e.goalId === goalId && e.id !== excludeId).sort(byNewest).slice(0, 60);
+  const cnt = new Map();
+  for (const e of ens) if (e.amount > 0) cnt.set(e.amount, (cnt.get(e.amount) || 0) + 1);
+  const order = [...cnt.keys()];
+  const amts = order.sort((a, b) => cnt.get(b) - cnt.get(a) || order.indexOf(a) - order.indexOf(b)).slice(0, 4);
+  const memos = [...new Set(ens.map(e => e.memo).filter(Boolean))].slice(0, 5);
+  return { amts, memos };
+}
+const sugHtml = (gid, exclude) => { const { amts, memos } = suggestFor(gid, exclude);
+  return (amts.length ? `<div class="chips">${amts.map(a => `<button type="button" class="chip" data-act="sug-amt" data-v="${a}">${yen(a)}</button>`).join('')}</div>` : '')
+    + (memos.length ? `<div class="chips">${memos.map(m => `<button type="button" class="chip" data-act="sug-memo" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div>` : ''); };
 const byNewest = (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
 
 /* ---------- 目標の詳細 ---------- */
+// 期間の累計を折れ線で。点線は「目標どおりのペース」、縦線は今日
+function chartSvg(g, p, today) {
+  const W = 320, H = 130, L = 6, R = 6, T = 8, B = 18, w = W - L - R, h = H - T - B;
+  const daily = new Array(p.totalDays).fill(0);
+  for (const e of state.entries) if (e.goalId === g.id && e.date >= p.start && e.date <= p.end && e.date <= today) daily[Calc.daysBetween(p.start, e.date)] += e.amount;
+  const upto = p.phase === 'before' ? -1 : Math.min(p.totalDays - 1, p.elapsedDays - 1);
+  const cum = []; let c = 0; for (let i = 0; i <= upto; i++) { c += daily[i]; cum.push(c); }
+  const max = Math.max(p.target, ...cum, 1) * 1.05;
+  const X = i => L + (p.totalDays > 1 ? i / (p.totalDays - 1) : 0) * w, Y = v => T + h - Math.max(0, v) / max * h;
+  const line = cum.map((v, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+  const area = cum.length ? `${line} L${X(cum.length - 1).toFixed(1)},${Y(0)} L${X(0).toFixed(1)},${Y(0)} Z` : '';
+  const last = cum.length ? [X(cum.length - 1), Y(cum[cum.length - 1])] : null;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="累計の推移" style="--gc:${g.color}">
+    <line x1="${L}" x2="${W - R}" y1="${Y(p.target)}" y2="${Y(p.target)}" class="tgt"/>
+    <line x1="${X(0)}" y1="${Y(0)}" x2="${X(p.totalDays - 1)}" y2="${Y(p.target)}" class="ideal"/>
+    ${area ? `<path d="${area}" class="ar"/><path d="${line}" class="ln"/>` : ''}
+    ${last ? `<circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="4" class="pt"/>` : ''}
+    <text x="${L}" y="${H - 4}" class="ax">${fmtShort(p.start)}</text><text x="${W - R}" y="${H - 4}" class="ax" text-anchor="end">${fmtShort(p.end)}</text>
+    <text x="${W - R}" y="${Math.max(T + 8, Y(p.target) - 4)}" class="ax" text-anchor="end">目標 ${yen(p.target)}</text></svg>
+    <p class="note">点線は、目標どおりに進んだ場合の累計です。</p>`;
+}
 function goalDetail(id) {
   const g = goalById(id); if (!g) return;
   const p = Calc.progress(g, state.entries, dayStr());
@@ -523,6 +565,7 @@ function goalDetail(id) {
   openSheet(`<h2><i class="dot" style="--gc:${g.color}"></i>${esc(g.name)}<span class="sp"></span><button type="button" data-act="goal-edit" data-id="${g.id}">編集</button></h2>
     <p class="note">${TYPE[g.type]}タイプ・${g.period === 'monthly' ? '毎月リセット' : `${fmtFull(g.start)}〜${fmtFull(g.end)}`}・集計期間 ${fmtShort(p.start)}〜${fmtShort(p.end)}（${p.totalDays}日）</p>
     ${goalCard(g, dayStr(), true)}
+    <div class="f"><span>累計の推移</span></div>${chartSvg(g, p, dayStr())}
     <div class="f"><span>この期間の記録（${ens.length}件）</span></div>
     ${ens.length ? `<div class="card" style="background:var(--field);margin-top:-8px">${ens.map(en => entryRow(en, true)).join('')}</div>` : '<p class="note">まだ記録はありません。</p>'}
     <button type="button" class="primary wide" data-act="add" data-id="${g.id}">＋ ${esc(g.name)}に記録</button>`);
@@ -543,6 +586,7 @@ function settingsSheet() {
     <div class="f"><span>バックアップ</span></div>
     <div class="menu" style="margin-top:-8px">
       <button type="button" data-act="export">書き出す<small>目標と記録をファイル（JSON）に保存します</small></button>
+      <button type="button" data-act="export-csv">記録をCSVで書き出す<small>表計算ソフトで開けます（読み込みはできません）</small></button>
       <button type="button" data-act="import">読み込む<small>書き出したファイルで、いまのデータを置き換えます</small></button>
     </div>
     <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -555,6 +599,15 @@ function moveGoal(id, d) {
   if (i < 0 || j < 0 || j >= state.goals.length) return;
   [state.goals[i], state.goals[j]] = [state.goals[j], state.goals[i]];
   save(); render(); settingsSheet();
+}
+function exportCsv() {
+  const q = v => `"${String(v).replace(/"/g, '""')}"`;
+  const rows = [['日付', 'カテゴリ', 'タイプ', '金額', 'メモ'], ...state.entries.slice().sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
+    .map(e => { const g = goalById(e.goalId); return [e.date, g.name, TYPE[g.type], e.amount, e.memo]; })];
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `money-goals-${dayStr().replace(/-/g, '')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('記録をCSVで書き出しました');
 }
 function exportData() {
   const blob = new Blob([JSON.stringify({ app: 'money-goals', exportedAt: new Date().toISOString(), ...state }, null, 2)], { type: 'application/json' });
@@ -587,6 +640,7 @@ document.addEventListener('click', e => {
   else if (a === 'close') closeSheet();
   else if (a === 'goal-move') moveGoal(d.id, +d.d);
   else if (a === 'export') exportData();
+  else if (a === 'export-csv') exportCsv();
   else if (a === 'import') $('#importFile').click();
   else if (a === 'goal-new') goalSheet();
   else if (a === 'goal-edit') goalSheet(d.id);
@@ -597,6 +651,8 @@ document.addEventListener('click', e => {
   else if (a === 'month-go') { monthView = d.ym; render(); scrollTo(0, 0); }
   else if (a === 'day') { dayView = +d.d ? addDays(dayView, +d.d) : dayStr(); render(); }
   else if (a === 'add') entrySheet({ goalId: d.id, date: d.date });
+  else if (a === 'sug-amt') { sheetForm.elements.amount.value = d.v; sheetForm.elements.amount.focus(); }
+  else if (a === 'sug-memo') sheetForm.elements.memo.value = d.v;
   else if (a === 'entry-edit') entrySheet({ id: d.id });
   else if (a === 'entry-del') deleteEntry(d.id);
   else if (a === 'undo') { if (undoSnap) { state = normalize(JSON.parse(undoSnap)); undoSnap = null; $('#toast').hidden = true; commit(); } }
