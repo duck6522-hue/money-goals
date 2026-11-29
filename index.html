@@ -377,7 +377,8 @@ function renderMonth() {
   if (monthView < first) monthView = first;
   const ym = monthView, isCur = ym === cur;
   const inMonth = (e, m) => e.date.slice(0, 7) === m;
-  const goals = state.goals.filter(g => Calc.activeInMonth(g, ym) && (!g.archived || state.entries.some(e => e.goalId === g.id && inMonth(e, ym))));
+  const hasEn = (g, m) => state.entries.some(e => e.goalId === g.id && inMonth(e, m));
+  const goals = state.goals.filter(g => (Calc.activeInMonth(g, ym) && !g.archived) || hasEn(g, ym));
   const rows = goals.map(g => [g, Calc.monthRow(g, state.entries, ym, today)]);
   const badges = rows.map(([g, r]) => monthBadge(g, r)[0]);
   const good = badges.filter(b => ['done', 'ontrack', 'ahead'].includes(b)).length;
@@ -395,7 +396,7 @@ function renderMonth() {
   };
   const months = [...new Set(state.entries.map(e => e.date.slice(0, 7)))].filter(m => m !== ym && m <= cur).sort().reverse().slice(0, 24);
   const otherHtml = m => {
-    const rs = state.goals.filter(g => Calc.activeInMonth(g, m)).map(g => [g, Calc.monthRow(g, state.entries, m, today)]);
+    const rs = state.goals.filter(g => Calc.activeInMonth(g, m) || state.entries.some(e => e.goalId === g.id && e.date.slice(0, 7) === m)).map(g => [g, Calc.monthRow(g, state.entries, m, today)]);
     const ok = rs.filter(([g, r]) => ['done', 'ontrack', 'ahead'].includes(monthBadge(g, r)[0])).length;
     const sp = rs.filter(([g]) => g.type === 'limit').reduce((a, [, r]) => a + r.actual, 0), sv = rs.filter(([g]) => g.type === 'save').reduce((a, [, r]) => a + r.actual, 0);
     return `<button class="row" data-act="month-go" data-ym="${m}"><span class="tx"><b>${ymLabel(m)}</b><small>${m === cur ? 'ペース内' : '達成'} ${ok}/${rs.length}</small></span>
@@ -494,8 +495,9 @@ function entrySheet({ id, goalId, date } = {}) {
     <div class="f"><span>カテゴリ</span><div class="chips wrap">${goals.map(g => `<label class="pick"><input type="radio" name="goal" value="${g.id}" ${g.id === gid ? 'checked' : ''}><span><i class="dot" style="--gc:${g.color}"></i>${esc(g.name)}</span></label>`).join('')}</div></div>
     <div id="dirF">${dirF(goalById(gid), en && en.amount < 0 ? '-' : '+')}</div>
     <label class="f"><span>金額（円）</span><input class="bigamt" type="number" name="amount" value="${en ? Math.abs(en.amount) : ''}" min="1" step="1" inputmode="numeric" required placeholder="0"></label>
-    <div class="two"><label class="f"><span>日付</span><input type="date" name="date" value="${en ? en.date : (date || dayStr())}" required></label>
+    <div class="two"><label class="f"><span>日付（過去もOK）</span><input type="date" name="date" value="${en ? en.date : (date || dayStr())}" required></label>
       <label class="f"><span>メモ（任意）</span><input type="text" name="memo" value="${esc(en ? en.memo : '')}" maxlength="100" placeholder="スーパー など"></label></div>
+    <div class="chips">${[['今日', 0], ['昨日', 1], ['2日前', 2], ['3日前', 3], ['1週間前', 7]].map(([l, n]) => `<button type="button" class="chip" data-act="set-date" data-n="${n}">${l}</button>`).join('')}</div>
     <div id="sugF">${sugHtml(gid, en && en.id)}</div>
     <div class="acts">${en ? `<button type="button" class="danger" data-act="entry-del" data-id="${en.id}">削除</button>` : ''}<button class="primary wide">${en ? '保存' : '記録する'}</button></div>`, {
     change(t) {
@@ -506,10 +508,13 @@ function entrySheet({ id, goalId, date } = {}) {
       if (!g || !(amt > 0) || !isDay(date)) return;
       const amount = fd.get('dir') === '-' ? -amt : amt, memo = String(fd.get('memo')).trim();
       snap();
+      // 毎月の目標に、作成より前の日付で記録したときは、その月から目標があったことにする
+      if (g.period === 'monthly' && date.slice(0, 7) < dayStr(new Date(g.createdAt)).slice(0, 7)) g.createdAt = dayDate(date).getTime();
+      const outside = g.period === 'range' && (date < g.start || date > g.end);
       if (en) Object.assign(en, { goalId: g.id, amount, date, memo });
       else state.entries.push({ id: uid(), date, goalId: g.id, amount, memo, createdAt: Date.now() });
       closeSheet();
-      commit(en ? '記録を保存しました' : `${g.name}に ${yen(amount)} を記録${date !== dayStr() ? `（${fmtDay(date)}）` : ''}`, true);
+      commit(outside ? `記録しました。ただし${fmtDay(date)}は「${g.name}」の期間外なので集計されません` : en ? '記録を保存しました' : `${g.name}に ${yen(amount)} を記録${date !== dayStr() ? `（${fmtDay(date)}）` : ''}`, true);
     }
   });
   if (!en) sheetForm.elements.amount.focus();
@@ -651,6 +656,7 @@ document.addEventListener('click', e => {
   else if (a === 'month-go') { monthView = d.ym; render(); scrollTo(0, 0); }
   else if (a === 'day') { dayView = +d.d ? addDays(dayView, +d.d) : dayStr(); render(); }
   else if (a === 'add') entrySheet({ goalId: d.id, date: d.date });
+  else if (a === 'set-date') sheetForm.elements.date.value = addDays(dayStr(), -d.n);
   else if (a === 'sug-amt') { sheetForm.elements.amount.value = d.v; sheetForm.elements.amount.focus(); }
   else if (a === 'sug-memo') sheetForm.elements.memo.value = d.v;
   else if (a === 'entry-edit') entrySheet({ id: d.id });
