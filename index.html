@@ -606,7 +606,8 @@ function moveGoal(id, d) {
   save(); render(); settingsSheet();
 }
 function exportCsv() {
-  const q = v => `"${String(v).replace(/"/g, '""')}"`;
+  // 表計算ソフトで数式として読まれないよう、= + - @ で始まる文字は ' を付けて文字のまま開く（金額は数値のまま）
+  const q = v => { let t = String(v); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
   const rows = [['日付', 'カテゴリ', 'タイプ', '金額', 'メモ'], ...state.entries.slice().sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
     .map(e => { const g = goalById(e.goalId); return [e.date, g.name, TYPE[g.type], e.amount, e.memo]; })];
   const blob = new Blob(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' });
